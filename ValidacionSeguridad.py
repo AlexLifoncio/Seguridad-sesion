@@ -2,7 +2,10 @@ from fastapi.security import HTTPBasicCredentials,HTTPBasic
 from fastapi import Depends, HTTPException,status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 import hashlib
-import uuid 
+import uuid
+import os
+import jwt
+from datetime import datetime, timedelta, timezone
 from SessionDBManager import obtenerSession
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -10,7 +13,11 @@ from usuario import CredencialUsuario
 security = HTTPBasic()
 BearerToken = HTTPBearer()
 
-def iniciarsesion(datos:CredencialUsuario, db: Session):
+JWT_SECRETO = os.environ["JWT_SECRETO"]
+JWT_ALGORITMO = os.environ.get("JWT_ALGORITMO", "HS256")
+JWT_EXPIRACION_MINUTOS = int(os.environ.get("JWT_EXPIRACION_MINUTOS", "10"))
+
+def autenticar_usuario(datos:CredencialUsuario, db: Session):
     
     if datos != None:
         #rutina para encriptar la clave con hash de la base de datos
@@ -24,7 +31,11 @@ def iniciarsesion(datos:CredencialUsuario, db: Session):
         "param_login":datos.codigologin,
         "param_clave":datos.clave
     }
-    usuario = db.execute(text(sql),parametros).mappings().first()
+    return db.execute(text(sql),parametros).mappings().first()
+
+def iniciarsesion(datos:CredencialUsuario, db: Session):
+    
+    usuario = autenticar_usuario(datos, db)
     
     #el usuario existe y genera un token  el cual sera insertado en la base
     #de datos para verificar en futuras operaciones
@@ -94,3 +105,44 @@ def verificar_bearer_token(credenciales : HTTPAuthorizationCredentials = Depends
                     detail="Usuario no autorizado",
                     headers={'WWW-Authenticate':"Bearer-token"}
                  )
+
+def iniciarsesion_jwt(datos:CredencialUsuario, db: Session):
+    usuario = autenticar_usuario(datos, db)
+    
+    if usuario == None:
+        return {
+            "status": False,
+            "token": None
+        }
+    
+    ahora = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(usuario["idusuario"]),
+        "login": usuario["login"],
+        "iat": ahora,
+        "exp": ahora + timedelta(minutes=JWT_EXPIRACION_MINUTOS),
+        "jti": uuid.uuid4().hex
+    }
+    token_jwt = jwt.encode(payload, JWT_SECRETO, algorithm=JWT_ALGORITMO)
+    return {
+        "status": True,
+        "token": token_jwt
+    }
+
+def verificar_jwt_token(credenciales : HTTPAuthorizationCredentials = Depends(BearerToken)):
+    token = credenciales.credentials
+    try:
+        payload = jwt.decode(token, JWT_SECRETO, algorithms=[JWT_ALGORITMO])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token expirado",
+            headers={'WWW-Authenticate':"Bearer"}
+        )
+    except jwt.InvalidTokenError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token invalido",
+            headers={'WWW-Authenticate':"Bearer"}
+        )
+    return payload
